@@ -18,3 +18,11 @@ claude-widget.zip
 
 # Plano de desenvolvimento: fica só na máquina, fora do repositório
 specs/
+
+# Segredos (auditoria de segurança 19/11/2026)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.bak
