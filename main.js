@@ -774,7 +774,7 @@ function orqPayload (now) {
   const base = { notify: !!state.orqNotify }
   if (orqRuntime.raw) return { ...base, estado: 'ok', view: orq.normalize(orqRuntime.raw, now) }
   if (orqRuntime.status == null) return { ...base, estado: 'carregando', view: null }
-  return { ...base, estado: 'sem_dados', view: null }
+  return { ...base, estado: 'sem_dados', motivo: orqRuntime.status, view: null }
 }
 
 // Vista "Todos": um resumo por fonte disponivel, so o que a tela combinada precisa.
@@ -1105,7 +1105,7 @@ function createWindow () {
     alwaysOnTop: state.pinned,
     skipTaskbar: true,
     show: false,
-    backgroundColor: theme() === 'dark' ? '#12151B' : '#F6F7FA',
+    backgroundColor: theme() === 'dark' ? '#0B0D10' : '#F2F2F7',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

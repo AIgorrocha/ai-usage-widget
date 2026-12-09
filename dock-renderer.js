@@ -1,6 +1,6 @@
 'use strict'
 
-const COLOR = { ok: '#2FBF71', warn: '#F5A524', crit: '#F04E4E' }
+const COLOR = { ok: '#30D158', warn: '#FF9F0A', crit: '#FF453A' }
 const tab = document.getElementById('tab')
 const params = new URLSearchParams(location.search)
 
