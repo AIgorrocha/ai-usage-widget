@@ -66,7 +66,7 @@ git clone https://github.com/AIgorrocha/ai-usage-widget.git
 cd ai-usage-widget
 npm install
 npm run preparar   # baixa o Electron (~100 MB), só na primeira vez
-npm test           # 58 verificações
+npm test           # 105 verificações
 npm start
 npm run dist        # gera release\AI-Usage-Setup-<versão>.exe
 ```
@@ -83,7 +83,7 @@ parece travado enquanto baixa em silêncio.
 | ▲ | Fixa sobre as outras janelas |
 | ↻ | Atualiza agora (o widget já atualiza sozinho em ciclo) |
 | ▢ | Modo compacto |
-| Abas por fonte | Alterna entre a visão "Todos" e cada ferramenta isolada |
+| Abas por fonte | Alterna entre a visão "Todos", cada ferramenta isolada e o quadro do Orquestrador |
 | Rodapé (na visão de uma fonte) | Abre e fecha a aba de tokens gastos por modelo |
 | Botão de recolher | Esconde na bandeja |
 | Ícone da bandeja | Mostra/esconde; clique direito abre o menu |
@@ -92,6 +92,18 @@ Posição da janela, modo compacto e fonte selecionada ficam guardados entre uma
 abertura e outra. No primeiro uso o widget já se registra para abrir com o
 Windows; desligue pelo menu da bandeja em **Iniciar com o Windows**, ou pelo
 terminal com `npm run autostart:off` (existe também `:on` e `:status`).
+
+## Aba Orquestrador
+
+Mostra o quadro do orquestrador local: quantas tarefas esperam por você, rodam,
+estão paradas ou foram feitas hoje, com botão **Abrir** nas que esperam por
+você (só abre link `https`), a situação da conferência semanal de tokens e
+um aviso do Windows quando o número de "esperando você" aumenta (dá para
+desligar na aba ou no menu da bandeja). A fonte é um arquivo local que o
+orquestrador grava; o widget só lê, a cada 30 segundos, e não usa rede nem
+credencial para isso. Dado com mais de 10 minutos aparece marcado como velho;
+sem o arquivo, a aba mostra "Orquestrador sem dados". A linha de resumo
+também aparece no topo da visão "Todos".
 
 ## Comportamento em falhas
 
@@ -129,6 +141,7 @@ lib/view-model.js       converte a resposta bruta no que a tela mostra
 lib/token-usage.js      tokens por modelo (aba do Claude), índice incremental
 lib/history.js          histórico semanal por fonte e o cálculo do veredito
 lib/window-state.js     posição e preferências, validadas contra os monitores
+lib/orquestrador.js     lê e normaliza o quadro do orquestrador (arquivo local)
 lib/poll-policy.js      intervalo entre consultas e recuo em caso de falha
 lib/autostart.js        o atalho da pasta Inicializar
 tools/                  ícones, empacotamento, início automático por CLI

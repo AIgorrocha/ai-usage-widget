@@ -127,6 +127,7 @@ const orqRuntime = {
   backoff: ORQ_REFRESH_MS
 }
 let orqTimer = null
+let orqSignature = null
 const liveNotifications = new Set() // sem isso o coletor de lixo derruba a notificacao antes do clique
 
 function activeRuntime () {
@@ -140,6 +141,17 @@ function activeRuntime () {
 
 function cacheFile (name) {
   return path.join(app.getPath('userData'), name)
+}
+
+// Registro curto do app (nada de credencial, so eventos nossos): ajuda a provar que subiu sem erro.
+function log (msg) {
+  try {
+    const f = cacheFile('ai-usage.log')
+    fs.mkdirSync(app.getPath('userData'), { recursive: true })
+    if (fs.existsSync(f) && fs.statSync(f).size > 256 * 1024) fs.renameSync(f, f + '.1')
+    fs.appendFileSync(f, `${new Date().toISOString()} ${msg}
+`)
+  } catch { /* log e conveniencia */ }
 }
 
 function saveCache () {
@@ -725,6 +737,7 @@ function readOrq () {
   const now = Date.now()
   const r = orq.readJson(orq.defaultFile())
   orqRuntime.at = now
+  const before = orqSignature
   // Arquivo ausente apaga o quadro. Arquivo quebrado (gravacao em curso, disco) mantem o ultimo bom,
   // que envelhece sozinho e vira aviso de dado velho.
   if (r.status === 'ok') {
@@ -737,6 +750,10 @@ function readOrq () {
   } else {
     orqRuntime.status = orqRuntime.raw ? 'ok' : 'quebrado'
   }
+  // Uma linha no log so quando algo muda (leitura a cada 30 s nao enche o arquivo).
+  const view = orqRuntime.raw ? orq.normalize(orqRuntime.raw, now) : null
+  orqSignature = view ? `ok esperando=${view.contagens.esperando} rodando=${view.contagens.rodando} parado=${view.contagens.parado} velho=${view.velho}` : r.status
+  if (orqSignature !== before) log('orquestrador: ' + orqSignature)
   push()
 }
 
@@ -1227,6 +1244,9 @@ ipcMain.on('height', (_e, height) => {
 
 // ---------------------------------------------------------------- vida
 
+process.on('uncaughtException', err => { console.error(err); log('erro nao tratado: ' + (err && err.message)) })
+process.on('unhandledRejection', err => { console.error(err); log('promessa rejeitada: ' + (err && err.message)) })
+
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
@@ -1234,6 +1254,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     app.setAppUserModelId('dev.giovanijunior.claude-widget')
+    log(`iniciou versao ${app.getVersion()} (${app.isPackaged ? 'instalado' : 'dev'})`)
 
     const firstRun = !fs.existsSync(path.join(app.getPath('userData'), 'window-state.json'))
     state = { ...windowState.load(app), source: 'todos', tokensOpen: false }
@@ -1244,6 +1265,11 @@ if (!app.requestSingleInstanceLock()) {
     loadKimiCache()
     loadGrokCache()
     createWindow()
+    win.webContents.on('console-message', e => {
+      // Electron novo manda um objeto; so erros da tela interessam.
+      if (e && (e.level === 'error' || e.level === 3)) log('erro na tela: ' + String(e.message).slice(0, 300))
+    })
+    win.webContents.on('render-process-gone', (_e, d) => log('tela caiu: ' + (d && d.reason)))
 
     tray = new Tray(trayIcon('ok'))
     tray.on('click', toggleWindow)
