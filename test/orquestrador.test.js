@@ -343,3 +343,69 @@ test('texto do aviso: singular e plural', () => {
   assert.equal(orq.notificationText(1), '1 esperando você')
   assert.equal(orq.notificationText(4), '4 esperando você')
 })
+
+// ---------------------------------------------------------------- avatares por plataforma
+
+test('plataformas: contagem por plataforma sobre TODOS os itens, nao so os 50 primeiros', () => {
+  const muitos = Array.from({ length: 70 }, () => cartao({ plataforma: 'Codex', agente: 'Codex' }))
+  const v = orq.normalize(estado({ rodando: muitos, esperando_voce: [cartao({ plataforma: 'Claude Code', idade_min: 10 })] }), NOW)
+  const codex = v.plataformas.find(p => p.nome === 'Codex')
+  assert.equal(codex.rodando, 70)
+  assert.equal(v.plataformas.find(p => p.nome === 'Claude Code').esperando, 1)
+})
+
+test('plataformas: feito hoje nao cria avatar', () => {
+  const v = orq.normalize(estado({ feito_hoje: [cartao({ plataforma: 'GrokBot' })] }), NOW)
+  assert.deepEqual(v.plataformas, [])
+})
+
+test('plataformas: anel vermelho acima de 12 h esperando, ambar se esperando, sem anel se so rodando', () => {
+  const v = orq.normalize(estado({
+    esperando_voce: [cartao({ plataforma: 'A', idade_min: 800 }), cartao({ plataforma: 'B', idade_min: 30 })],
+    rodando: [cartao({ plataforma: 'C' })]
+  }, { gerado_em: iso(0), dados_de: iso(0) }), NOW)
+  const por = Object.fromEntries(v.plataformas.map(p => [p.nome, p.nivel]))
+  assert.deepEqual(por, { A: 'crit', B: 'warn', C: 'none' })
+})
+
+test('plataformas: ordem por gravidade, depois por movimento, depois por nome', () => {
+  const v = orq.normalize(estado({
+    esperando_voce: [cartao({ plataforma: 'Zeta', idade_min: 10 }), cartao({ plataforma: 'Beta', idade_min: 900 })],
+    rodando: [cartao({ plataforma: 'Mu' }), cartao({ plataforma: 'Mu' }), cartao({ plataforma: 'Ana' })]
+  }), NOW)
+  assert.deepEqual(v.plataformas.map(p => p.nome), ['Beta', 'Zeta', 'Mu', 'Ana'])
+})
+
+test('plataformas: item sem plataforma nao vira avatar', () => {
+  const v = orq.normalize(estado({ rodando: [cartao({ plataforma: undefined })] }), NOW)
+  assert.deepEqual(v.plataformas, [])
+})
+
+test('sigla do avatar: iniciais das palavras e dos pedacos em CamelCase', () => {
+  assert.equal(orq.initials('Claude Code'), 'CC')
+  assert.equal(orq.initials('Codex'), 'C')
+  assert.equal(orq.initials('Grok'), 'G')
+  assert.equal(orq.initials('GrokBot'), 'GB')
+  assert.equal(orq.initials('MausBot Visão'), 'MV')
+  assert.equal(orq.initials('MausBot pessoal'), 'MP')
+  assert.equal(orq.initials(''), '?')
+})
+
+// ---------------------------------------------------------------- custo do dia
+
+test('custo do dia soma so as leituras ok', () => {
+  const uso = [
+    { plataforma: 'MausBot Visão', leitura: 'ok', custo_usd: 3.5 },
+    { plataforma: 'MausBot pessoal', leitura: 'ok', custo_usd: 1.25 },
+    { plataforma: 'Outro', leitura: 'sem_leitura', custo_usd: null }
+  ]
+  assert.equal(orq.normalize(estado({}, { uso }), NOW).custoDiaUsd, 4.75)
+})
+
+test('custo do dia nulo quando nao ha leitura ok ou o campo some', () => {
+  assert.equal(orq.normalize(estado({}, { uso: [] }), NOW).custoDiaUsd, null)
+  assert.equal(orq.normalize(estado({}, { uso: 'x' }), NOW).custoDiaUsd, null)
+  assert.equal(orq.normalize(estado({}, { uso: [{ leitura: 'ok', custo_usd: 'x' }] }), NOW).custoDiaUsd, null)
+  const raw = estado(); delete raw.uso
+  assert.equal(orq.normalize(raw, NOW).custoDiaUsd, null)
+})
