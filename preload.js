@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('claudeWidget', {
   setTokenDays: days => ipcRenderer.send('set-token-days', days),
   setSource: source => ipcRenderer.send('set-source', source),
   kimiWebLogin: () => ipcRenderer.send('kimi-web-login'),
+  orqOpen: url => ipcRenderer.send('orq-open', url),
+  setOrqNotify: on => ipcRenderer.send('set-orq-notify', on),
   togglePin: () => ipcRenderer.send('toggle-pin'),
   reportHeight: h => ipcRenderer.send('height', h)
 })

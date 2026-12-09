@@ -5,7 +5,7 @@ const os = require('node:os')
 const fs = require('node:fs')
 const {
   app, BrowserWindow, Tray, Menu, ipcMain, screen, session,
-  nativeTheme, powerMonitor, shell, nativeImage
+  nativeTheme, powerMonitor, shell, nativeImage, Notification
 } = require('electron')
 
 const { readCreds, CredsError } = require('./lib/creds')
@@ -28,12 +28,16 @@ const dock = require('./lib/dock')
 const autostart = require('./lib/autostart')
 const tokenUsage = require('./lib/token-usage')
 const history = require('./lib/history')
+const orq = require('./lib/orquestrador')
 const { nextBackoff, BASE_MS: POLL_BASE_MS } = require('./lib/poll-policy')
 
 // A aba de tokens le arquivos do disco, nao a API: ritmo proprio, e so quando aberta.
 const TOKENS_REFRESH_MS = 60_000
 
-const WIDTH = 352 // 348 + espaco pras abas de fonte (claude/codex/kimi) na titlebar
+// O quadro do orquestrador e relido a cada 30 s (arquivo local de ~7 KB, sem rede).
+const ORQ_REFRESH_MS = 30_000
+
+const WIDTH = 380 // limite do pedido: abas das fontes + aba Orquestrador cabem numa linha
 const WIDTH_COMPACT = 230
 
 // Aparencia fixa nos tons creme do mockup. Para voltar a acompanhar o Windows,
@@ -112,6 +116,18 @@ const grokRuntime = {
   available: true // vira false so quando o Grok Build nunca logou nesta maquina
 }
 let grokPollTimer = null
+
+// Quadro do orquestrador: guarda o JSON cru e normaliza a cada push, para a idade andar sozinha.
+const orqRuntime = {
+  raw: null,        // ultimo arquivo bom
+  status: null,     // null (ainda nao leu) | ok | ausente | quebrado
+  at: null,
+  lastCount: null,  // "Esperando voce" da ultima leitura fresca: base do aviso
+  available: true,
+  backoff: ORQ_REFRESH_MS
+}
+let orqTimer = null
+const liveNotifications = new Set() // sem isso o coletor de lixo derruba a notificacao antes do clique
 
 function activeRuntime () {
   if (state.source === 'codex') return codexRuntime
@@ -703,6 +719,64 @@ function scheduleGrok () {
   grokPollTimer = setTimeout(refreshGrok, grokRuntime.backoff)
 }
 
+// ---------------------------------------------------------------- orquestrador
+
+function readOrq () {
+  const now = Date.now()
+  const r = orq.readJson(orq.defaultFile())
+  orqRuntime.at = now
+  // Arquivo ausente apaga o quadro. Arquivo quebrado (gravacao em curso, disco) mantem o ultimo bom,
+  // que envelhece sozinho e vira aviso de dado velho.
+  if (r.status === 'ok') {
+    orqRuntime.raw = r.raw
+    orqRuntime.status = 'ok'
+    checkOrqIncrease(now)
+  } else if (r.status === 'ausente') {
+    orqRuntime.raw = null
+    orqRuntime.status = 'ausente'
+  } else {
+    orqRuntime.status = orqRuntime.raw ? 'ok' : 'quebrado'
+  }
+  push()
+}
+
+function checkOrqIncrease (now) {
+  const view = orq.normalize(orqRuntime.raw, now)
+  if (!view || view.velho) return // dado velho nao serve nem de base nem de gatilho
+  const n = view.contagens.esperando
+  if (orq.shouldNotify(orqRuntime.lastCount, n, state.orqNotify)) notifyOrq(n)
+  orqRuntime.lastCount = n
+}
+
+function notifyOrq (n) {
+  try {
+    if (!Notification.isSupported()) return
+    const note = new Notification({ title: 'AI Usage', body: orq.notificationText(n) })
+    liveNotifications.add(note)
+    const done = () => liveNotifications.delete(note)
+    note.on('click', () => { done(); showOrqTab() })
+    note.on('close', done)
+    note.show()
+  } catch (err) {
+    console.error('aviso:', err.message)
+  }
+}
+
+function showOrqTab () {
+  if (!win || win.isDestroyed()) return
+  if (!win.isVisible()) expandWidget()
+  else win.focus()
+  setSource('orquestrador')
+}
+
+// O que a tela recebe: estado simples + quadro ja normalizado pelo relogio de agora.
+function orqPayload (now) {
+  const base = { notify: !!state.orqNotify }
+  if (orqRuntime.raw) return { ...base, estado: 'ok', view: orq.normalize(orqRuntime.raw, now) }
+  if (orqRuntime.status == null) return { ...base, estado: 'carregando', view: null }
+  return { ...base, estado: 'sem_dados', view: null }
+}
+
 // Vista "Todos": um resumo por fonte disponivel, so o que a tela combinada precisa.
 function allSources () {
   const list = [['claude', runtime], ['codex', codexRuntime], ['grok', grokRuntime], ['kimi', kimiRuntime]]
@@ -732,6 +806,7 @@ function push () {
       kimiAvailable: kimiRuntime.available,
       kimiWeb: kimiRuntime.webStatus,
       grokAvailable: grokRuntime.available,
+      orq: orqPayload(Date.now()),
       vm: r.vm,
       status: r.status,
       message: r.message,
@@ -803,10 +878,18 @@ function trayIcon (severity) {
   return img.isEmpty() ? nativeImage.createEmpty() : img
 }
 
-const SOURCE_LABEL = { todos: 'Todos', claude: 'Claude', codex: 'Codex', kimi: 'Kimi', grok: 'Grok' }
+const SOURCE_LABEL = { todos: 'Todos', claude: 'Claude', codex: 'Codex', kimi: 'Kimi', grok: 'Grok', orquestrador: 'Orquestrador' }
 
 function trayTooltip () {
-  if (state.source === 'todos') {
+  const base = sourceTooltip()
+  const view = orqRuntime.raw ? orq.normalize(orqRuntime.raw, Date.now()) : null
+  if (!view) return base
+  const extra = orq.notificationText(view.contagens.esperando) + (view.velho ? ' (dado velho)' : '')
+  return (base + ' · ' + extra).slice(0, 127) // limite do tooltip do Windows
+}
+
+function sourceTooltip () {
+  if (state.source === 'todos' || state.source === 'orquestrador') {
     const parts = allSources().filter(x => x.vm && x.vm.windows[0]).map(x => `${x.label} ${x.vm.windows[0].pct}%`)
     return parts.length ? 'AI Usage · ' + parts.join(' · ') : 'AI Usage'
   }
@@ -882,9 +965,16 @@ function buildMenu () {
         if (codexRuntime.available) { codexRuntime.backoff = POLL_BASE_MS; refreshCodex() }
         if (kimiRuntime.available) { kimiRuntime.backoff = POLL_BASE_MS; refreshKimi() }
         if (grokRuntime.available) { grokRuntime.backoff = POLL_BASE_MS; refreshGrok() }
+        readOrq()
       }
     },
     { type: 'separator' },
+    {
+      label: 'Avisar quando algo esperar por mim',
+      type: 'checkbox',
+      checked: !!state.orqNotify,
+      click: item => setOrqNotify(item.checked)
+    },
     {
       label: 'Iniciar com o Windows',
       type: 'checkbox',
@@ -1052,8 +1142,8 @@ function createWindow () {
 
 // ---------------------------------------------------------------- ipc
 
-const SOURCE_RUNTIME = { todos: () => runtime, claude: () => runtime, codex: () => codexRuntime, kimi: () => kimiRuntime, grok: () => grokRuntime }
-const SOURCE_REFRESH = { todos: () => { refresh(); if (codexRuntime.available) refreshCodex(); if (kimiRuntime.available) refreshKimi(); if (grokRuntime.available) refreshGrok() }, claude: () => refresh(), codex: () => refreshCodex(), kimi: () => refreshKimi(), grok: () => refreshGrok() }
+const SOURCE_RUNTIME = { todos: () => runtime, claude: () => runtime, codex: () => codexRuntime, kimi: () => kimiRuntime, grok: () => grokRuntime, orquestrador: () => orqRuntime }
+const SOURCE_REFRESH = { todos: () => { refresh(); if (codexRuntime.available) refreshCodex(); if (kimiRuntime.available) refreshKimi(); if (grokRuntime.available) refreshGrok(); readOrq() }, orquestrador: () => readOrq(), claude: () => refresh(), codex: () => refreshCodex(), kimi: () => refreshKimi(), grok: () => refreshGrok() }
 
 ipcMain.on('refresh', () => {
   const r = SOURCE_RUNTIME[state.source]()
@@ -1064,8 +1154,8 @@ ipcMain.on('hide', () => collapseWidget())
 ipcMain.on('dock-expand', (_e, displayId) => expandWidget(displayId))
 ipcMain.on('kimi-web-login', () => openKimiWebLogin())
 
-ipcMain.on('set-source', (_e, source) => {
-  if (!SOURCE_RUNTIME[source]) return
+function setSource (source) {
+  if (!Object.hasOwn(SOURCE_RUNTIME, source)) return
   if (source !== 'claude' && source !== 'todos' && !SOURCE_RUNTIME[source]().available) return
   if (source === state.source) return
   state = { ...state, source }
@@ -1073,6 +1163,25 @@ ipcMain.on('set-source', (_e, source) => {
   push()
   // Troca pra aba que ainda nao tem dado nenhum: busca na hora, sem esperar o ciclo.
   if (SOURCE_RUNTIME[source]().at == null) SOURCE_REFRESH[source]()
+}
+
+ipcMain.on('set-source', (_e, source) => setSource(source))
+
+function setOrqNotify (on) {
+  state = { ...state, orqNotify: !!on }
+  windowState.save(app, state)
+  push()
+}
+
+ipcMain.on('set-orq-notify', (_e, on) => setOrqNotify(on === true))
+
+// Botao Abrir: o main nao confia no que o renderer mostra. Valida de novo (https valido) e
+// so abre link que esta agora na lista Esperando voce do arquivo do orquestrador.
+ipcMain.on('orq-open', (_e, url) => {
+  const view = orqRuntime.raw ? orq.normalize(orqRuntime.raw, Date.now()) : null
+  const safe = orq.allowedLink(url, view)
+  if (!safe) return
+  shell.openExternal(safe).catch(err => console.error('abrir link:', err.message))
 })
 
 ipcMain.on('toggle-pin', () => {
@@ -1149,6 +1258,8 @@ if (!app.requestSingleInstanceLock()) {
     refreshCodex()
     refreshKimi()
     refreshGrok()
+    readOrq()
+    orqTimer = setInterval(readOrq, ORQ_REFRESH_MS)
     tickTimer = setInterval(tick, 1000)
 
     const wakeAll = () => {
@@ -1156,6 +1267,7 @@ if (!app.requestSingleInstanceLock()) {
       if (codexRuntime.available) { codexRuntime.backoff = POLL_BASE_MS; refreshCodex() }
       if (kimiRuntime.available) { kimiRuntime.backoff = POLL_BASE_MS; refreshKimi() }
       if (grokRuntime.available) { grokRuntime.backoff = POLL_BASE_MS; refreshGrok() }
+      readOrq()
     }
     powerMonitor.on('resume', wakeAll)
     powerMonitor.on('unlock-screen', wakeAll)
@@ -1171,5 +1283,6 @@ if (!app.requestSingleInstanceLock()) {
     clearTimeout(grokPollTimer)
     clearInterval(kimiLoginTimer)
     clearInterval(tickTimer)
+    clearInterval(orqTimer)
   })
 }

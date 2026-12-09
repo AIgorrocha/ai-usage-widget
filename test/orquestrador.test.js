@@ -288,6 +288,36 @@ test('pasta no lugar do arquivo nao derruba', () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
 
+test('readJson devolve o cru para o main normalizar de novo a cada segundo', () => {
+  const dir = pastaTemp()
+  try {
+    const f = path.join(dir, 'a.json')
+    fs.writeFileSync(f, JSON.stringify(estado({ rodando: [cartao()] })))
+    const r = orq.readJson(f)
+    assert.equal(r.status, 'ok')
+    assert.equal(orq.normalize(r.raw, NOW).contagens.rodando, 1)
+    assert.equal(orq.readJson(path.join(dir, 'x.json')).status, 'ausente')
+    fs.writeFileSync(f, '[]')
+    assert.deepEqual(orq.readJson(f), { status: 'quebrado', raw: null })
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+// ---------------------------------------------------------------- botao Abrir
+
+test('botao Abrir so abre link https que esta na lista atual de Esperando voce', () => {
+  const v = orq.normalize(estado({
+    esperando_voce: [cartao({ link: 'https://x.ts.net/a' })],
+    rodando: [cartao({ link: 'https://x.ts.net/rodando' })]
+  }), NOW)
+  assert.equal(orq.allowedLink('https://x.ts.net/a', v), 'https://x.ts.net/a')
+  assert.equal(orq.allowedLink('https://x.ts.net/rodando', v), null) // nao esta em Esperando voce
+  assert.equal(orq.allowedLink('https://outro.com/a', v), null)       // nao veio do arquivo
+  assert.equal(orq.allowedLink('http://x.ts.net/a', v), null)
+  assert.equal(orq.allowedLink('javascript:alert(1)', v), null)
+  assert.equal(orq.allowedLink(undefined, v), null)
+  assert.equal(orq.allowedLink('https://x.ts.net/a', null), null)
+})
+
 // ---------------------------------------------------------------- aviso de aumento
 
 test('aviso so quando o numero sobe, nunca na primeira leitura', () => {
