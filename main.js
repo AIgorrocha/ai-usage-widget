@@ -4,7 +4,7 @@ const path = require('node:path')
 const os = require('node:os')
 const fs = require('node:fs')
 const {
-  app, BrowserWindow, Tray, Menu, ipcMain, screen,
+  app, BrowserWindow, Tray, Menu, ipcMain, screen, session,
   nativeTheme, powerMonitor, shell, nativeImage
 } = require('electron')
 
@@ -18,10 +18,13 @@ const kimiCreds = require('./lib/kimi-creds')
 const kimiOauth = require('./lib/kimi-oauth')
 const { fetchKimiUsage } = require('./lib/kimi-usage')
 const { toKimiViewModel } = require('./lib/kimi-view-model')
+const kimiWeb = require('./lib/kimi-web-creds')
+const kimiMembership = require('./lib/kimi-membership')
 const grokCreds = require('./lib/grok-creds')
 const { fetchGrokUsage } = require('./lib/grok-usage')
 const { toGrokViewModel } = require('./lib/grok-view-model')
 const windowState = require('./lib/window-state')
+const dock = require('./lib/dock')
 const autostart = require('./lib/autostart')
 const tokenUsage = require('./lib/token-usage')
 const history = require('./lib/history')
@@ -39,6 +42,10 @@ const theme = () => 'dark'
 
 let win = null
 let tray = null
+let dockWins = []
+let docked = false
+const DOCK_W = 14
+const DOCK_H = 96
 let state = null
 let pollTimer = null
 let tickTimer = null
@@ -82,8 +89,15 @@ const kimiRuntime = {
   plan: null,
   backoff: POLL_BASE_MS,
   available: true, // vira false so quando o Kimi Code CLI nunca logou nesta maquina
-  refreshing: false // trava reentrancia: 7 caminhos chamam refreshKimi, e cada refresh de token rotaciona o par no disco
+  refreshing: false, // trava reentrancia: 7 caminhos chamam refreshKimi, e cada refresh de token rotaciona o par no disco
+  membership: null, // cota mensal do site; o token do Code nao enxerga esse numero
+  webStatus: null, // null | missing | ok | expired | error | offline
+  webBusy: false
 }
+const KIMI_WEB_PARTITION = 'persist:kimi-web'
+let kimiLoginWin = null
+let kimiLoginTimer = null
+let kimiLoginOffered = false
 let kimiPollTimer = null
 
 const grokRuntime = {
@@ -157,7 +171,12 @@ function saveKimiCache () {
   if (!kimiRuntime.vm) return
   try {
     fs.mkdirSync(app.getPath('userData'), { recursive: true })
-    fs.writeFileSync(cacheFile('last-kimi-usage.json'), JSON.stringify({ vm: kimiRuntime.vm, at: kimiRuntime.at, plan: kimiRuntime.plan }))
+    fs.writeFileSync(cacheFile('last-kimi-usage.json'), JSON.stringify({
+      vm: kimiRuntime.vm,
+      at: kimiRuntime.at,
+      plan: kimiRuntime.plan,
+      membership: kimiRuntime.membership
+    }))
   } catch { /* cache e conveniencia, nao requisito */ }
 }
 
@@ -168,6 +187,7 @@ function loadKimiCache () {
       kimiRuntime.vm = c.vm
       kimiRuntime.at = c.at
       kimiRuntime.plan = c.plan
+      kimiRuntime.membership = c.membership && typeof c.membership.usedRatio === 'number' ? c.membership : null
       kimiRuntime.stale = true
     }
   } catch { /* primeira execucao */ }
@@ -316,6 +336,7 @@ async function refreshKimi () {
   kimiRuntime.refreshing = true
   try {
     await refreshKimiInner()
+    await refreshKimiWeb()
   } finally {
     kimiRuntime.refreshing = false
   }
@@ -359,7 +380,7 @@ async function refreshKimiInner () {
     const raw = await fetchKimiUsage(accessToken)
     kimiRuntime.raw = raw
     kimiRuntime.at = Date.now()
-    kimiRuntime.vm = toKimiViewModel(raw, kimiRuntime.at)
+    kimiRuntime.vm = toKimiViewModel(raw, kimiRuntime.at, kimiRuntime.membership)
     kimiRuntime.status = 'ok'
     kimiRuntime.message = null
     kimiRuntime.stale = false
@@ -390,6 +411,216 @@ function scheduleKimi () {
   if (!kimiRuntime.available) return
   if (win && !win.isVisible() && kimiRuntime.status === 'ok') return
   kimiPollTimer = setTimeout(refreshKimi, kimiRuntime.backoff)
+}
+
+function kimiWebFile () {
+  return cacheFile('kimi-web.json')
+}
+
+function applyKimiVm () {
+  if (!kimiRuntime.raw && !kimiRuntime.membership) return
+  kimiRuntime.vm = toKimiViewModel(kimiRuntime.raw, Date.now(), kimiRuntime.membership)
+  saveKimiCache()
+}
+
+function kimiCookieFetch (url, opts) {
+  return session.fromPartition(KIMI_WEB_PARTITION).fetch(url, { ...opts, credentials: 'include' })
+}
+
+async function loadMembership (accessToken, host, fetchImpl) {
+  const stats = await kimiMembership.fetchStats(accessToken, host, fetchImpl)
+  let sub = null
+  try { sub = await kimiMembership.fetchSubscription(accessToken, host, fetchImpl) } catch { /* plano e extra */ }
+  const membership = kimiMembership.toMembership(stats, sub)
+  if (membership.usedRatio == null) {
+    throw new UsageError('BAD_RESPONSE', 'A conta do site do Kimi não devolveu a cota mensal.')
+  }
+  return membership
+}
+
+function storeMembership (membership) {
+  kimiRuntime.membership = membership
+  if (membership.plan) kimiRuntime.plan = membership.plan
+  kimiRuntime.webStatus = 'ok'
+  applyKimiVm()
+}
+
+async function refreshKimiWeb () {
+  if (kimiRuntime.webBusy) {
+    kimiRuntime.webDirty = true
+    return
+  }
+  kimiRuntime.webBusy = true
+  try {
+    // A sessao do site fica em cookie da janela de login, nao num arquivo.
+    try {
+      storeMembership(await loadMembership('', kimiMembership.DEFAULT_HOST, kimiCookieFetch))
+      return
+    } catch (err) {
+      const code = err && err.code
+      if (code === 'OFFLINE' || code === 'TIMEOUT') {
+        kimiRuntime.webStatus = kimiRuntime.membership ? 'ok' : 'offline'
+        return
+      }
+      // 401 cai no arquivo. Sem codigo (a sessao do Electron falhou) tambem pede login.
+      if (code && code !== 'TOKEN_EXPIRED') {
+        kimiRuntime.webStatus = kimiRuntime.membership ? 'ok' : 'error'
+        return
+      }
+    }
+
+    let creds
+    try {
+      creds = kimiWeb.readCreds(kimiWebFile())
+    } catch (err) {
+      kimiRuntime.webStatus = err.code === 'NO_FILE' ? 'missing' : 'error'
+      return
+    }
+
+    let fresh = creds
+    try {
+      fresh = await kimiMembership.ensureAccess(creds)
+    } catch (err) {
+      kimiRuntime.webStatus = err.code === 'OFFLINE' || err.code === 'TIMEOUT' ? 'offline' : 'expired'
+      return
+    }
+    if (fresh.accessToken !== creds.accessToken || fresh.refreshToken !== creds.refreshToken) {
+      kimiWeb.writeCreds(kimiWebFile(), fresh)
+    }
+
+    try {
+      storeMembership(await loadMembership(fresh.accessToken, fresh.host))
+    } catch (err) {
+      if (err.code === 'TOKEN_EXPIRED' && fresh.refreshToken) {
+        const data = await kimiMembership.refreshAccess(fresh.refreshToken, fresh.host)
+        fresh = {
+          accessToken: data.access_token,
+          refreshToken: data.refresh_token || fresh.refreshToken,
+          host: fresh.host
+        }
+        kimiWeb.writeCreds(kimiWebFile(), fresh)
+        storeMembership(await loadMembership(fresh.accessToken, fresh.host))
+      } else {
+        throw err
+      }
+    }
+  } catch (err) {
+    const code = err && err.code
+    if (code === 'TOKEN_EXPIRED') kimiRuntime.webStatus = 'expired'
+    else if (code === 'OFFLINE' || code === 'TIMEOUT') kimiRuntime.webStatus = kimiRuntime.membership ? 'ok' : 'offline'
+    else kimiRuntime.webStatus = 'error'
+  } finally {
+    kimiRuntime.webBusy = false
+    if (kimiRuntime.webDirty) {
+      kimiRuntime.webDirty = false
+      refreshKimiWeb()
+      return
+    }
+    offerKimiLogin()
+    push()
+  }
+}
+
+function kimiWebProbe () {
+  const statsPath = JSON.stringify(kimiMembership.STATS_PATH)
+  const subPath = JSON.stringify(kimiMembership.SUB_PATH)
+  return `(async () => {
+    const read = (key) => {
+      let v = ''
+      try { v = localStorage.getItem(key) || '' } catch (e) { return '' }
+      if (v.charAt(0) === '[') {
+        try {
+          const a = JSON.parse(v)
+          if (Array.isArray(a) && a.every(x => typeof x === 'string')) return a.join('.')
+        } catch (e) {}
+      }
+      return v
+    }
+    const post = async (path) => {
+      const res = await fetch(location.origin + path, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: '{}'
+      })
+      if (!res.ok) return null
+      try { return await res.json() } catch (e) { return null }
+    }
+    let stats = null
+    try { stats = await post(${statsPath}) } catch (e) { return null }
+    const access = read('access_token')
+    if (!stats && !access) return null
+    let sub = null
+    if (stats) { try { sub = await post(${subPath}) } catch (e) {} }
+    return {
+      access_token: access || '',
+      refresh_token: access ? read('refresh_token') : '',
+      stats,
+      sub
+    }
+  })()`
+}
+
+function offerKimiLogin () {
+  const needs = kimiRuntime.webStatus === 'missing' || kimiRuntime.webStatus === 'expired'
+  if (!needs || kimiLoginOffered || !win || win.isDestroyed() || !win.isVisible()) return
+  kimiLoginOffered = true
+  openKimiWebLogin()
+}
+
+function openKimiWebLogin () {
+  if (kimiLoginWin && !kimiLoginWin.isDestroyed()) {
+    kimiLoginWin.focus()
+    return
+  }
+  kimiLoginWin = new BrowserWindow({
+    width: 980,
+    height: 760,
+    autoHideMenuBar: true,
+    title: 'Entrar na conta do Kimi',
+    webPreferences: {
+      partition: KIMI_WEB_PARTITION,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true
+    }
+  })
+  const grab = async () => {
+    if (!kimiLoginWin || kimiLoginWin.isDestroyed()) return
+    let origin
+    try { origin = kimiMembership.resolveHost(kimiLoginWin.webContents.getURL()) } catch { return }
+    let data
+    try { data = await kimiLoginWin.webContents.executeJavaScript(kimiWebProbe(), true) } catch { return }
+    if (!data) return
+    if (data.access_token) {
+      kimiWeb.writeCreds(kimiWebFile(), {
+        accessToken: data.access_token,
+        refreshToken: data.refresh_token || '',
+        host: origin
+      })
+    }
+    if (data.stats) {
+      const membership = kimiMembership.toMembership(data.stats, data.sub)
+      if (membership.usedRatio != null) {
+        storeMembership(membership)
+        if (kimiLoginWin && !kimiLoginWin.isDestroyed()) kimiLoginWin.close()
+        push()
+        return
+      }
+    }
+    if (!data.access_token) return
+    if (kimiLoginWin && !kimiLoginWin.isDestroyed()) kimiLoginWin.close()
+    refreshKimiWeb()
+  }
+  kimiLoginWin.webContents.on('did-finish-load', grab)
+  kimiLoginTimer = setInterval(grab, 1500)
+  kimiLoginWin.on('closed', () => {
+    clearInterval(kimiLoginTimer)
+    kimiLoginTimer = null
+    kimiLoginWin = null
+    push()
+  })
+  kimiLoginWin.loadURL(kimiMembership.DEFAULT_HOST + '/settings/subscription')
 }
 
 // ---------------------------------------------------------------- grok
@@ -499,6 +730,7 @@ function push () {
       reco: sources ? trackHistory(sources) : null,
       codexAvailable: codexRuntime.available,
       kimiAvailable: kimiRuntime.available,
+      kimiWeb: kimiRuntime.webStatus,
       grokAvailable: grokRuntime.available,
       vm: r.vm,
       status: r.status,
@@ -528,8 +760,8 @@ function tick () {
   if (codexRuntime.status === 'ok' && codexRuntime.raw) {
     codexRuntime.vm = toCodexViewModel(codexRuntime.raw, Date.now())
   }
-  if (kimiRuntime.status === 'ok' && kimiRuntime.raw) {
-    kimiRuntime.vm = toKimiViewModel(kimiRuntime.raw, Date.now())
+  if ((kimiRuntime.status === 'ok' && kimiRuntime.raw) || kimiRuntime.membership) {
+    kimiRuntime.vm = toKimiViewModel(kimiRuntime.raw, Date.now(), kimiRuntime.membership)
   }
   if (grokRuntime.status === 'ok' && grokRuntime.raw) {
     grokRuntime.vm = toGrokViewModel(grokRuntime.raw, Date.now())
@@ -583,7 +815,7 @@ function trayTooltip () {
   if (!r.vm || (!r.vm.session && !r.vm.windows.length)) return `Consumo ${label}`
   const parts = [label]
   if (r.vm.session) parts.push(`Sessão ${r.vm.session.pct}%`)
-  if (r.vm.windows[0]) parts.push(`Semana ${r.vm.windows[0].pct}%`)
+  if (r.vm.windows[0]) parts.push(`${r.vm.windows[0].name} ${r.vm.windows[0].pct}%`)
   if (r.stale) parts.push('(valor antigo)')
   return parts.join(' · ')
 }
@@ -613,11 +845,20 @@ function combinedSeverity () {
   return 'ok'
 }
 
+function paintDocks () {
+  if (!docked) return
+  const sev = combinedSeverity()
+  for (const w of dockWins) {
+    if (!w.isDestroyed()) w.webContents.send('dock-color', sev)
+  }
+}
+
 function updateTray () {
   if (!tray) return
   tray.setImage(trayIcon(combinedSeverity()))
   tray.setToolTip(trayTooltip())
   tray.setContextMenu(buildMenu())
+  paintDocks()
 }
 
 function setAutostart (on) {
@@ -657,28 +898,100 @@ function buildMenu () {
 
 // ---------------------------------------------------------------- janela
 
-function toggleWindow () {
-  if (!win) return
-  if (win.isVisible()) {
-    win.hide()
-  } else {
-    win.show()
-    if (runtime.status !== 'ok' || Date.now() - (runtime.at || 0) > POLL_BASE_MS) refresh()
-    else schedule()
-    if (codexRuntime.available) {
-      if (codexRuntime.status !== 'ok' || Date.now() - (codexRuntime.at || 0) > POLL_BASE_MS) refreshCodex()
-      else scheduleCodex()
-    }
-    if (kimiRuntime.available) {
-      if (kimiRuntime.status !== 'ok' || Date.now() - (kimiRuntime.at || 0) > POLL_BASE_MS) refreshKimi()
-      else scheduleKimi()
-    }
-    if (grokRuntime.available) {
-      if (grokRuntime.status !== 'ok' || Date.now() - (grokRuntime.at || 0) > POLL_BASE_MS) refreshGrok()
-      else scheduleGrok()
-    }
+function hideDocks () {
+  docked = false
+  for (const w of dockWins) {
+    if (!w.isDestroyed()) w.destroy()
+  }
+  dockWins = []
+}
+
+function showDocks () {
+  hideDocks()
+  docked = true
+  const sev = combinedSeverity()
+  for (const tab of dock.tabsForDisplays(screen.getAllDisplays(), DOCK_W, DOCK_H)) {
+    const w = new BrowserWindow({
+      x: tab.x,
+      y: tab.y,
+      width: tab.width,
+      height: tab.height,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: false,
+      show: false,
+      webPreferences: {
+        preload: path.join(__dirname, 'dock-preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true
+      }
+    })
+    w.setAlwaysOnTop(true, 'screen-saver')
+    w.loadFile('dock.html', { query: { display: String(tab.id), sev } })
+    w.once('ready-to-show', () => { if (!w.isDestroyed()) w.showInactive() })
+    dockWins.push(w)
+  }
+}
+
+function collapseWidget () {
+  if (!win || win.isDestroyed()) return
+  win.hide()
+  showDocks()
+  updateTray()
+}
+
+function expandWidget (displayId) {
+  if (!win || win.isDestroyed()) return
+  const id = Number(displayId)
+  const displays = screen.getAllDisplays()
+  const display = displays.find(d => d.id === id) || screen.getPrimaryDisplay()
+  hideDocks()
+  const area = display.workArea
+  const width = state.compact ? WIDTH_COMPACT : WIDTH
+  const height = appliedHeight || 430
+  let x = state.x
+  let y = state.y
+  const onDisplay = x != null && y != null &&
+    x + width > area.x && x < area.x + area.width &&
+    y + height > area.y && y < area.y + area.height
+  if (!onDisplay) {
+    x = area.x + area.width - width - 16
+    y = Math.round(area.y + Math.max(0, (area.height - height) / 2))
+  }
+  win.setPosition(Math.round(x), Math.round(y))
+  state = { ...state, x: Math.round(x), y: Math.round(y) }
+  windowState.save(app, state)
+  win.show()
+  win.focus()
+  if (runtime.status !== 'ok' || Date.now() - (runtime.at || 0) > POLL_BASE_MS) refresh()
+  else schedule()
+  if (codexRuntime.available) {
+    if (codexRuntime.status !== 'ok' || Date.now() - (codexRuntime.at || 0) > POLL_BASE_MS) refreshCodex()
+    else scheduleCodex()
+  }
+  if (kimiRuntime.available) {
+    if (kimiRuntime.status !== 'ok' || Date.now() - (kimiRuntime.at || 0) > POLL_BASE_MS) refreshKimi()
+    else scheduleKimi()
+  }
+  if (grokRuntime.available) {
+    if (grokRuntime.status !== 'ok' || Date.now() - (grokRuntime.at || 0) > POLL_BASE_MS) refreshGrok()
+    else scheduleGrok()
   }
   updateTray()
+}
+
+function toggleWindow () {
+  if (!win) return
+  if (win.isVisible()) collapseWidget()
+  else expandWidget()
 }
 
 function applyWidth () {
@@ -712,7 +1025,7 @@ function createWindow () {
   })
 
   win.loadFile('index.html')
-  win.once('ready-to-show', () => { win.show(); push() })
+  win.once('ready-to-show', () => { win.show(); push(); offerKimiLogin() })
 
   // 'moved' nao dispara quando o arrasto vem do app-region: o Chromium move a
   // janela por fora do caminho normal. 'move' dispara sempre; o debounce evita
@@ -733,8 +1046,7 @@ function createWindow () {
   win.on('close', e => {
     if (quitting) return
     e.preventDefault()
-    win.hide()
-    updateTray()
+    collapseWidget()
   })
 }
 
@@ -748,7 +1060,9 @@ ipcMain.on('refresh', () => {
   r.backoff = POLL_BASE_MS
   SOURCE_REFRESH[state.source]()
 })
-ipcMain.on('hide', () => { if (win) { win.hide(); updateTray() } })
+ipcMain.on('hide', () => collapseWidget())
+ipcMain.on('dock-expand', (_e, displayId) => expandWidget(displayId))
+ipcMain.on('kimi-web-login', () => openKimiWebLogin())
 
 ipcMain.on('set-source', (_e, source) => {
   if (!SOURCE_RUNTIME[source]) return
@@ -807,7 +1121,7 @@ ipcMain.on('height', (_e, height) => {
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
-  app.on('second-instance', () => { if (win) { win.show(); win.focus() } })
+  app.on('second-instance', () => { if (win) expandWidget() })
 
   app.whenReady().then(() => {
     app.setAppUserModelId('dev.giovanijunior.claude-widget')
@@ -825,6 +1139,11 @@ if (!app.requestSingleInstanceLock()) {
     tray = new Tray(trayIcon('ok'))
     tray.on('click', toggleWindow)
     updateTray()
+
+    const relayoutDocks = () => { if (docked) showDocks() }
+    screen.on('display-added', relayoutDocks)
+    screen.on('display-removed', relayoutDocks)
+    screen.on('display-metrics-changed', relayoutDocks)
 
     refresh()
     refreshCodex()
@@ -850,6 +1169,7 @@ if (!app.requestSingleInstanceLock()) {
     clearTimeout(codexPollTimer)
     clearTimeout(kimiPollTimer)
     clearTimeout(grokPollTimer)
+    clearInterval(kimiLoginTimer)
     clearInterval(tickTimer)
   })
 }

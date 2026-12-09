@@ -428,6 +428,27 @@ test('kimi: limite zerado nao vira divisao por zero', () => {
   assert.deepEqual(vm.windows, [])
 })
 
+test('kimi: cota mensal do site entra na frente da semana, em percentual', () => {
+  const vm = toKimiViewModel(kimiFixture, KIMI_NOW, {
+    usedRatio: 0.2405,
+    expireTime: '2026-11-01T19:06:00.000Z',
+    cycleStart: '2026-10-01T19:06:00.000Z'
+  })
+  assert.equal(vm.windows.length, 2)
+  assert.equal(vm.windows[0].name, 'Mês')
+  assert.equal(vm.windows[0].pct, 24.05)
+  assert.equal(vm.windows[1].name, 'Semana')
+  assert.equal(vm.windows[1].pct, 21)
+  assert.equal(vm.session.pct, 9)
+})
+
+test('kimi: sem resposta do Code, a cota mensal ainda aparece', () => {
+  const vm = toKimiViewModel(null, KIMI_NOW, { usedRatio: 0.2405 })
+  assert.equal(vm.session, null)
+  assert.equal(vm.windows.length, 1)
+  assert.equal(vm.windows[0].pct, 24.05)
+})
+
 test('kimi: credencial valida le tokens e validade em segundos', () => {
   const c = parseKimi(JSON.stringify({
     access_token: 'acc-abc',

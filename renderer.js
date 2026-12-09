@@ -124,8 +124,12 @@ function renderAll (all) {
   }
 }
 
-function renderSession (session) {
+function renderSession (session, cap) {
   const arc = $('arc')
+  const capEl = document.querySelector('.cap')
+  const gauge = document.querySelector('.gauge')
+  if (capEl) capEl.textContent = cap || '5 h'
+  if (gauge) gauge.title = cap === 'mês' ? 'Cota mensal do site' : 'Sessão de 5 horas'
   if (!session) {
     $('session-pct').textContent = '—'
     $('countdown').textContent = '—'
@@ -154,9 +158,10 @@ function renderSpend (spend) {
   fill.style.background = spend.severity === 'ok' ? 'var(--copper)' : COLOR[spend.severity]
 }
 
-function renderBanner (status, message) {
+function renderBanner (status, message, clickable) {
   const box = $('banner')
-  const text = status === 'error' ? message : BANNER[status]
+  const text = status === 'error' || clickable ? message : BANNER[status]
+  box.classList.toggle('act', !!clickable)
   if (!text) { box.classList.remove('on'); return }
   box.classList.add('on')
   $('banner-text').textContent = text
@@ -236,6 +241,10 @@ $('tokens-list').addEventListener('scroll', e => {
   l.classList.toggle('more', l.scrollTop + l.clientHeight < l.scrollHeight - 4)
 })
 
+$('banner').addEventListener('click', () => {
+  if ($('banner').classList.contains('act')) window.claudeWidget.kimiWebLogin()
+})
+
 $('tokens-range').addEventListener('click', e => {
   const b = e.target.closest('button')
   if (b) window.claudeWidget.setTokenDays(Number(b.dataset.days))
@@ -284,16 +293,35 @@ function render (state) {
   } else {
     // Saindo da vista "Todos": os cabecalhos por fonte nao sao .row, limpa antes de reaproveitar.
     if (allKey) { $('rows').innerHTML = ''; allKey = '' }
-    renderSession(vm && vm.session)
-    renderRows((vm && vm.windows) || [])
+    // No Kimi o numero grande e a cota mensal do site. 5 h continua numa linha.
+    let gauge = vm && vm.session
+    let cap = '5 h'
+    let rows = (vm && vm.windows) || []
+    if (state.source === 'kimi') {
+      const month = rows.find(w => w.name === 'Mês')
+      if (month) {
+        gauge = { pct: month.pct, countdown: month.when, at: '', severity: month.severity }
+        cap = 'mês'
+        rows = rows.filter(w => w.name !== 'Mês')
+        if (vm.session) rows = [{ name: '5 h', pct: vm.session.pct, when: vm.session.at || '', severity: vm.session.severity }, ...rows]
+      }
+    }
+    renderSession(gauge, cap)
+    renderRows(rows)
     renderSpend(vm && vm.spend)
-    renderBanner(state.status, state.message)
+    const webPrompt = state.source === 'kimi' && (state.kimiWeb === 'missing' || state.kimiWeb === 'expired')
+      ? (state.kimiWeb === 'expired'
+        ? 'O login do site expirou. Clique para entrar de novo.'
+        : 'A cota mensal do site não entra no Kimi Code. Clique para entrar na conta.')
+      : null
+    if (webPrompt && state.status === 'ok') renderBanner('warn', webPrompt, true)
+    else renderBanner(state.status, state.message)
   }
 
   $('meta-label').textContent = state.stale ? 'último valor' : 'reinicia em'
 
   // No compacto o gauge ja mostra a sessao; aqui so cabe a semana.
-  $('compact-line').textContent = vm && vm.windows[0] ? `semana ${vm.windows[0].pct}%` : ''
+  $('compact-line').textContent = vm && vm.windows[0] ? `${vm.windows[0].name.toLowerCase()} ${vm.windows[0].pct}%` : ''
 
   const s = STATUS[state.status] || STATUS.ok
   $('status-dot').style.background = COLOR[s.dot]

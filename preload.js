@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('claudeWidget', {
   toggleTokens: () => ipcRenderer.send('toggle-tokens'),
   setTokenDays: days => ipcRenderer.send('set-token-days', days),
   setSource: source => ipcRenderer.send('set-source', source),
+  kimiWebLogin: () => ipcRenderer.send('kimi-web-login'),
   togglePin: () => ipcRenderer.send('toggle-pin'),
   reportHeight: h => ipcRenderer.send('height', h)
 })

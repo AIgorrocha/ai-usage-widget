@@ -28,6 +28,9 @@
       "preload.js",
       "index.html",
       "renderer.js",
+      "dock.html",
+      "dock-renderer.js",
+      "dock-preload.js",
       "lib/**/*",
       "assets/**/*",
       "LICENSE"
