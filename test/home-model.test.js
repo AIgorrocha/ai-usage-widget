@@ -101,6 +101,15 @@ test('nenhum item', () => {
 
 // ---------------------------------------------------------------- avatares
 
+test('nome do avatar quebra em ate 2 linhas em vez de cortar', () => {
+  assert.equal(hm.avatarName('MausBot Visão'), 'MausBot\nVisão')
+  assert.equal(hm.avatarName('Claude Code'), 'Claude\nCode')
+  assert.equal(hm.avatarName('Codex'), 'Codex')
+  assert.equal(hm.avatarName('Um Nome Bem Comprido Demais'), 'Um\nNome Bem C…')
+  assert.equal(hm.avatarName(''), '')
+  assert.equal(hm.avatarName(null), '')
+})
+
 test('ate 5 avatares e depois +N', () => {
   const p = Array.from({ length: 8 }, (_, i) => ({ nome: 'P' + i }))
   const r = hm.avatarList(p, 5)

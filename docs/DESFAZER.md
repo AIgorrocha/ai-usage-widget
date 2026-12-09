@@ -27,8 +27,9 @@ O último commit da versão 1.1.0 é `84346b4`. Para voltar o código a ela:
 
 ## 2. Restaurar o programa instalado
 
-Há duas cópias da pasta instalada, feitas antes de cada instalação:
+Há cópias da pasta instalada, feitas antes de cada instalação:
 
+- `AI Usage.bak-1.2.1`: o programa na versão 1.2.1 (gaveta nova; nomes sob os avatares cortavam). Para voltar a ela, use esse nome nos comandos abaixo.
 - `AI Usage.bak-1.1.0`: o programa na versão 1.1.0 (aba Orquestrador, visual anterior).
 - `AI Usage.bak-2026-12-09`: o programa na versão 1.0.0 (original).
 

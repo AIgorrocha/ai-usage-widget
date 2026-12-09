@@ -263,7 +263,7 @@ function renderAvatars (orqView) {
       return b
     },
     (b, p) => {
-      b.querySelector('.nm').textContent = p.kind === 'more' ? 'mais' : p.nome
+      b.querySelector('.nm').textContent = p.kind === 'more' ? 'mais' : HM.avatarName(p.nome)
       b.querySelector('.sg').textContent = p.kind === 'more' ? p.nome : p.sigla
       b.className = 'av anim' + (p.kind === 'more' ? ' more' : p.nivel === 'crit' ? ' crit' : p.nivel === 'warn' ? ' warn' : '')
       let cnt = b.querySelector('.cnt')
