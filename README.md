@@ -66,7 +66,7 @@ git clone https://github.com/AIgorrocha/ai-usage-widget.git
 cd ai-usage-widget
 npm install
 npm run preparar   # baixa o Electron (~100 MB), só na primeira vez
-npm test           # 105 verificações
+npm test           # 137 verificações
 npm start
 npm run dist        # gera release\AI-Usage-Setup-<versão>.exe
 ```
@@ -83,7 +83,10 @@ parece travado enquanto baixa em silêncio.
 | ▲ | Fixa sobre as outras janelas |
 | ↻ | Atualiza agora (o widget já atualiza sozinho em ciclo) |
 | ▢ | Modo compacto |
-| Abas por fonte | Alterna entre a visão "Todos", cada ferramenta isolada e o quadro do Orquestrador |
+| Início | Avatares do orquestrador, anéis das assinaturas, herói do Claude, indicadores e cartões |
+| Anel de assinatura | Abre o detalhe daquela fonte (janelas de uso e, no Claude, tokens por modelo em 7, 30 ou 90 dias) |
+| Indicadores e cartões | Abrem o detalhe do Orquestrador; o cartão "Esperando você" abre o link `https` |
+| ‹ Início | Volta para a gaveta |
 | Rodapé (na visão de uma fonte) | Abre e fecha a aba de tokens gastos por modelo |
 | Botão de recolher | Esconde na bandeja |
 | Ícone da bandeja | Mostra/esconde; clique direito abre o menu |
@@ -93,17 +96,19 @@ abertura e outra. No primeiro uso o widget já se registra para abrir com o
 Windows; desligue pelo menu da bandeja em **Iniciar com o Windows**, ou pelo
 terminal com `npm run autostart:off` (existe também `:on` e `:status`).
 
-## Aba Orquestrador
+## Orquestrador
 
-Mostra o quadro do orquestrador local: quantas tarefas esperam por você, rodam,
-estão paradas ou foram feitas hoje, com botão **Abrir** nas que esperam por
-você (só abre link `https`), a situação da conferência semanal de tokens e
-um aviso do Windows quando o número de "esperando você" aumenta (dá para
-desligar na aba ou no menu da bandeja). A fonte é um arquivo local que o
-orquestrador grava; o widget só lê, a cada 30 segundos, e não usa rede nem
-credencial para isso. Dado com mais de 10 minutos aparece marcado como velho;
-sem o arquivo, a aba mostra "Orquestrador sem dados". A linha de resumo
-também aparece no topo da visão "Todos".
+O Início mostra o quadro do orquestrador local: um avatar por plataforma com
+tarefa aberta (anel vermelho se algo espera há mais de 12 horas, âmbar se algo
+espera), indicadores (esperando você, rodando, parado, feito hoje, tokens e
+custo do dia) e um cartão por item que espera por você, com o link `https`
+validado antes de abrir. O detalhe traz a lista completa, a situação da
+conferência semanal de tokens e a chave do aviso do Windows, que dispara quando
+o número de "esperando você" aumenta (também no menu da bandeja). A fonte é um
+arquivo local que o orquestrador grava; o widget só lê, a cada 30 segundos, sem
+rede nem credencial. Dado com mais de 10 minutos aparece como velho; sem o
+arquivo, "Orquestrador sem dados". O modo compacto mostra só os anéis e os
+indicadores.
 
 ## Comportamento em falhas
 
