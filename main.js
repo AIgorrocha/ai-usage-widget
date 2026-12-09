@@ -37,8 +37,8 @@ const TOKENS_REFRESH_MS = 60_000
 // O quadro do orquestrador e relido a cada 30 s (arquivo local de ~7 KB, sem rede).
 const ORQ_REFRESH_MS = 30_000
 
-const WIDTH = 380 // limite do pedido: abas das fontes + aba Orquestrador cabem numa linha
-const WIDTH_COMPACT = 230
+const WIDTH = 600 // gaveta cheia: linha de avatares e aneis, heroi, indicadores e grade de cartoes
+const WIDTH_COMPACT = 380 // so aneis e indicadores
 
 // Aparencia fixa nos tons creme do mockup. Para voltar a acompanhar o Windows,
 // troque por: () => nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
@@ -811,14 +811,32 @@ function trackHistory (sources) {
   return history.recommend(hist, sources)
 }
 
+// Barras das ultimas semanas da janela principal da fonte (do historico que o app ja guarda).
+function weeklyFor (source) {
+  const r = SOURCE_RUNTIME[source] && SOURCE_RUNTIME[source]()
+  const w = r && r.vm && r.vm.windows && r.vm.windows.find(x => x.name !== 'Mês')
+  const e = w && hist && hist[`${source}|${w.name}`]
+  if (!e) return null
+  const pcts = e.weeks.map(x => x.pct)
+  if (e.current) pcts.push(e.current.pct)
+  return pcts.slice(-8)
+}
+
+function lastReadAt () {
+  const times = [runtime.at, codexRuntime.at, kimiRuntime.at, grokRuntime.at, orqRuntime.at].filter(Boolean)
+  return times.length ? Math.max(...times) : null
+}
+
 function push () {
   if (win && !win.isDestroyed()) {
     const r = activeRuntime()
-    const sources = state.source === 'todos' ? allSources() : null
+    const sources = allSources()
     win.webContents.send('state', {
       source: state.source,
       all: sources,
-      reco: sources ? trackHistory(sources) : null,
+      reco: trackHistory(sources),
+      weekly: weeklyFor(state.source),
+      lastRead: lastReadAt(),
       codexAvailable: codexRuntime.available,
       kimiAvailable: kimiRuntime.available,
       kimiWeb: kimiRuntime.webStatus,
@@ -832,8 +850,7 @@ function push () {
       age: r.at ? Date.now() - r.at : null,
       compact: state.compact,
       pinned: state.pinned,
-      tokensOpen: state.tokensOpen,
-      tokens: runtime.tokens, // aba de tokens e so do Claude
+      tokens: runtime.tokens, // tokens por modelo: so o Claude tem
       tokenDays: state.tokenDays,
       tokensBusy: runtime.tokensBusy,
       theme: theme()
@@ -858,7 +875,7 @@ function tick () {
   if (grokRuntime.status === 'ok' && grokRuntime.raw) {
     grokRuntime.vm = toGrokViewModel(grokRuntime.raw, Date.now())
   }
-  if (state.tokensOpen && !state.compact && state.source === 'claude') refreshTokens()
+  if (!state.compact && state.source === 'claude') refreshTokens()
   push()
 }
 
@@ -1074,7 +1091,9 @@ function expandWidget (displayId) {
     y = Math.round(area.y + Math.max(0, (area.height - height) / 2))
   }
   win.setPosition(Math.round(x), Math.round(y))
-  state = { ...state, x: Math.round(x), y: Math.round(y) }
+  refit()
+  const [fx, fy] = win.getPosition()
+  state = { ...state, x: fx, y: fy }
   windowState.save(app, state)
   win.show()
   win.focus()
@@ -1101,9 +1120,18 @@ function toggleWindow () {
   else expandWidget()
 }
 
+// Reencaixa a janela inteira na area util do monitor: largura nova ou altura nova nao pode empurrar para fora da tela.
+function refit () {
+  if (!win || win.isDestroyed()) return
+  const b = win.getBounds()
+  const p = windowState.fitInto(b, screen.getAllDisplays().map(d => d.workArea))
+  if (p.x !== b.x || p.y !== b.y) win.setPosition(p.x, p.y)
+}
+
 function applyWidth () {
   const w = state.compact ? WIDTH_COMPACT : WIDTH
   win.setContentSize(w, appliedHeight || 430)
+  refit()
 }
 
 function createWindow () {
@@ -1122,7 +1150,9 @@ function createWindow () {
     alwaysOnTop: state.pinned,
     skipTaskbar: true,
     show: false,
-    backgroundColor: theme() === 'dark' ? '#0B0D10' : '#F2F2F7',
+    transparent: true, // cantos de baixo arredondados do painel
+    hasShadow: false,
+    backgroundColor: '#00000000',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -1132,6 +1162,7 @@ function createWindow () {
   })
 
   win.loadFile('index.html')
+  refit() // posicao salva com a largura de antes pode deixar a janela nova para fora da tela
   win.once('ready-to-show', () => { win.show(); push(); offerKimiLogin() })
 
   // 'moved' nao dispara quando o arrasto vem do app-region: o Chromium move a
@@ -1180,6 +1211,7 @@ function setSource (source) {
   push()
   // Troca pra aba que ainda nao tem dado nenhum: busca na hora, sem esperar o ciclo.
   if (SOURCE_RUNTIME[source]().at == null) SOURCE_REFRESH[source]()
+  if (source === 'claude') refreshTokens()
 }
 
 ipcMain.on('set-source', (_e, source) => setSource(source))
@@ -1215,13 +1247,6 @@ ipcMain.on('toggle-compact', () => {
   push()
 })
 
-ipcMain.on('toggle-tokens', () => {
-  state = { ...state, tokensOpen: !state.tokensOpen }
-  windowState.save(app, state)
-  push()
-  if (state.tokensOpen) refreshTokens()
-})
-
 ipcMain.on('set-token-days', (_e, days) => {
   if (!tokenUsage.WINDOW_CHOICES.includes(days) || days === state.tokenDays) return
   state = { ...state, tokenDays: days }
@@ -1240,6 +1265,7 @@ ipcMain.on('height', (_e, height) => {
   if (h === appliedHeight) return
   appliedHeight = h
   win.setContentSize(state.compact ? WIDTH_COMPACT : WIDTH, h)
+  refit()
 })
 
 // ---------------------------------------------------------------- vida
@@ -1257,7 +1283,7 @@ if (!app.requestSingleInstanceLock()) {
     log(`iniciou versao ${app.getVersion()} (${app.isPackaged ? 'instalado' : 'dev'})`)
 
     const firstRun = !fs.existsSync(path.join(app.getPath('userData'), 'window-state.json'))
-    state = { ...windowState.load(app), source: 'todos', tokensOpen: false }
+    state = { ...windowState.load(app), source: 'todos' }
     // Zero configuracao: no primeiro uso ja entra com o Windows. Desliga pelo menu da bandeja.
     if (firstRun && app.isPackaged) setAutostart(true)
     loadCache()

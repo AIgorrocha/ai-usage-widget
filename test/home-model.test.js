@@ -132,12 +132,12 @@ test('recomendacao vazia ou ausente', () => {
 
 // ---------------------------------------------------------------- idade com palavra
 
-test('detalhe do cartao esperando: palavra junto da idade e nivel de cor', () => {
+test('detalhe do cartao esperando: plataforma, idade e palavra (urgente, atrasado) e nivel de cor', () => {
   assert.deepEqual(hm.waitingDetail({ plataforma: 'Claude Code', idadeTexto: 'há 17 h', nivel: 'crit' }),
-    { text: 'Claude Code · esperando há 17 h · urgente', tone: 'crit' })
+    { text: 'Claude Code · há 17 h · urgente', tone: 'crit' })
   assert.deepEqual(hm.waitingDetail({ plataforma: 'GrokBot', idadeTexto: 'há 3 h', nivel: 'warn' }),
-    { text: 'GrokBot · esperando há 3 h · atrasado', tone: 'warn' })
+    { text: 'GrokBot · há 3 h · atrasado', tone: 'warn' })
   assert.deepEqual(hm.waitingDetail({ plataforma: 'Codex', idadeTexto: 'há 8 min', nivel: 'ok' }),
-    { text: 'Codex · esperando há 8 min', tone: 'info' })
+    { text: 'Codex · há 8 min', tone: 'info' })
   assert.deepEqual(hm.waitingDetail({ plataforma: '', idadeTexto: '', nivel: 'ok' }), { text: 'esperando você', tone: 'info' })
 })
